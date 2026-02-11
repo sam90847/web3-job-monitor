@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """
 Web3 Freelance 任務監控器 (GitHub Actions 版)
+v2 - 移除 LaborX（需要 Selenium），只用有 API 的平台
 """
 
 import requests
@@ -9,7 +10,6 @@ import os
 import sys
 import argparse
 from datetime import datetime
-from bs4 import BeautifulSoup
 
 # ========== 配置 ==========
 
@@ -72,40 +72,12 @@ def save_seen_jobs(seen):
 
 # ========== 平台爬蟲 ==========
 
-def check_laborx(seen_jobs):
-    """監控 LaborX"""
-    jobs_found = []
-    url = "https://laborx.com/gigs"
-    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
-    
-    try:
-        resp = requests.get(url, headers=headers, timeout=15)
-        soup = BeautifulSoup(resp.text, 'html.parser')
-        
-        # 找所有任務連結
-        links = soup.find_all('a', href=True)
-        for link in links:
-            href = link.get('href', '')
-            if '/gigs/' in href and href not in seen_jobs:
-                title = link.get_text(strip=True)
-                if title and matches_keywords(title):
-                    jobs_found.append({
-                        "platform": "LaborX",
-                        "title": title[:100],
-                        "url": f"https://laborx.com{href}" if not href.startswith('http') else href,
-                        "budget": "Check link"
-                    })
-                seen_jobs.add(href)
-        
-        print(f"[LaborX] Checked, found {len(jobs_found)} matching jobs")
-        
-    except Exception as e:
-        print(f"[LaborX Error] {e}")
-    
-    return jobs_found
+# LaborX 已停用 - 需要 Selenium 才能抓真正的案件
+# def check_laborx(seen_jobs):
+#     pass
 
 def check_dework(seen_jobs):
-    """監控 Dework"""
+    """監控 Dework - 有 GraphQL API"""
     jobs_found = []
     url = "https://api.dework.xyz/graphql"
     
@@ -157,17 +129,16 @@ def check_dework(seen_jobs):
     return jobs_found
 
 def check_gitcoin(seen_jobs):
-    """監控 Gitcoin Bounties"""
+    """監控 Gitcoin Bounties - 有 REST API"""
     jobs_found = []
     
-    # Gitcoin Explorer API
     url = "https://gitcoin.co/api/v0.1/bounties/?network=mainnet&idx_status=open&order_by=-web3_created"
     
     try:
         resp = requests.get(url, timeout=15)
         bounties = resp.json() if resp.status_code == 200 else []
         
-        for bounty in bounties[:30]:  # 只看前 30 個
+        for bounty in bounties[:30]:
             bounty_id = str(bounty.get('pk', ''))
             if not bounty_id or bounty_id in seen_jobs:
                 continue
@@ -193,18 +164,50 @@ def check_gitcoin(seen_jobs):
     
     return jobs_found
 
+def check_cryptotask(seen_jobs):
+    """監控 CryptoTask"""
+    jobs_found = []
+    
+    # CryptoTask 沒有公開 API，但網站是 SSR 的，可以直接抓
+    url = "https://www.cryptotask.org/tasks"
+    headers = {'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36'}
+    
+    try:
+        resp = requests.get(url, headers=headers, timeout=15)
+        
+        # 用簡單的字串搜尋找任務連結
+        # 格式: /task/xxxxx
+        import re
+        task_links = re.findall(r'/task/([a-zA-Z0-9-]+)', resp.text)
+        
+        for task_id in set(task_links[:20]):  # 去重，只看前 20 個
+            if task_id in seen_jobs:
+                continue
+            
+            # 這個平台需要額外請求才能拿到標題，暫時跳過
+            # 只記錄已看過
+            seen_jobs.add(task_id)
+        
+        print(f"[CryptoTask] Checked (no API, limited)")
+        
+    except Exception as e:
+        print(f"[CryptoTask Error] {e}")
+    
+    return jobs_found
+
 # ========== 主程式 ==========
 
 def main(single_run=False):
-    print(f"[{datetime.now()}] Starting Web3 Job Monitor...")
+    print(f"[{datetime.now()}] Starting Web3 Job Monitor v2...")
+    print("[Info] LaborX disabled - requires Selenium for real job links")
     
     seen_jobs = load_seen_jobs()
     all_jobs = []
     
-    # 檢查各平台
-    all_jobs.extend(check_laborx(seen_jobs))
+    # 只檢查有 API 的平台
     all_jobs.extend(check_dework(seen_jobs))
     all_jobs.extend(check_gitcoin(seen_jobs))
+    # all_jobs.extend(check_cryptotask(seen_jobs))  # 暫時停用
     
     # 發送通知
     for job in all_jobs:
@@ -225,13 +228,6 @@ def main(single_run=False):
     save_seen_jobs(seen_jobs)
     
     print(f"[Done] Found {len(all_jobs)} new matching jobs")
-    
-    if not single_run:
-        # 持續運行模式
-        import time
-        while True:
-            time.sleep(1800)  # 30 分鐘
-            main(single_run=True)
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
